@@ -1,0 +1,128 @@
+Project: Down Syndrome Detection (Face image classifier)
+
+Overview
+
+This repository contains a small Flask web app and scripts for training image classifiers that detect whether a child image shows characteristics labeled as "Down Syndrome" vs "Healthy". It includes two training approaches: a basic CNN (`model.py`) that trains from scratch on 64x64 images and a transfer-learning pipeline using MobileNetV2 (`transfer_learming.py`) that trains on 224x224 images and saves `down_syndrome_mobilenetv2.h5` used by the web app.
+
+IMPORTANT ETHICS NOTE
+- This project performs a sensitive, medical-related classification from facial images. Results should NOT be used for diagnosis. Before any real-world deployment consult domain experts and follow legal, ethical, and privacy guidelines.
+
+Repository layout (key files)
+- main.py
+  - Flask web application and inference entrypoint. Provides:
+    - GET /  -> renders `templates/index.html` (file upload form)
+    - POST /predict -> accepts multipart form field named `file`; saves to `input_images/input.jpg`; loads model `down_syndrome_mobilenetv2.h5`; preprocesses image and runs inference; returns rendered HTML with prediction_text.
+- transfer_learming.py
+  - Transfer learning pipeline using MobileNetV2 (pretrained on imagenet). Preprocesses images to 224x224, adds a custom head, trains, and saves `down_syndrome_mobilenetv2.h5`.
+- model.py
+  - A simple CNN (trained on 64x64 images) that was saved as `model.h5`. Example of a from-scratch training pipeline.
+- templates/index.html
+  - Simple HTML form for file upload and showing images and the returned prediction string.
+- static/*
+  - Static images and a stylesheet used by the UI.
+- Dataset/
+  - Expected directory structure used by the training scripts, e.g. `Dataset/train_dataset/{downSyndrome,healthy}` and `Dataset/test_dataset/{downSyndrome,healthy}`.
+- requirements.txt
+  - Python package requirements used by the project.
+- Procfile
+  - Contains: `web: gunicorn main:app` (for deployment to platforms that use Procfile, e.g. Heroku).
+
+Quick start (development, Windows PowerShell)
+1. Create a virtual environment (recommended):
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+2. Install dependencies:
+   pip install -r requirements.txt
+3. Start the dev server (simple):
+   python main.py
+   - The app listens on localhost:5000 by default.
+
+Notes on running under production (gunicorn)
+- `gunicorn` is listed in requirements.txt and referenced by `Procfile`. On Windows, gunicorn does not run natively; use WSL, Linux, or a process manager appropriate for your host OS to run `gunicorn main:app`.
+
+How inference works (main.py behavior)
+- The endpoint expects an HTML multipart POST with a field named `file` (input type="file").
+- Upload handling: the code saves the uploaded file as `input_images/input.jpg` (ensure the directory exists and is writable).
+- Image preprocessing pipeline in the app (summary):
+  - open the saved image and convert to RGB
+  - resize to 224x224
+  - convert to a normalized numpy array by dividing by 255.0
+  - reshape into a 4D tensor and run model.predict
+- Output mapping in the current code: if model output value >= 0.5 -> "Healthy", else -> "Down Syndrome".
+
+Known issues & important implementation details (actionable)
+1) Potential bug: array reshape dimension order
+   - Current code in `main.py` (image_array = image_array.reshape(1,width,height,3)) uses (1, width, height, 3). Typical Keras/TensorFlow image shape ordering is (batch, height, width, channels). When you resize to (width, height) earlier the variables are set as `height, width = 224, 224` then resize((width, height)) and then reshape uses (1,width,height,3). This introduces confusion and may cause incorrect shape ordering for non-square images or mask the correct dimensions. Recommended safe reshape is:
+     image_array = image_array.reshape(1, height, width, 3)
+   - Alternatively, use np.expand_dims(image_array, axis=0) which is less error-prone:
+     image_array = np.expand_dims(image_array, axis=0)
+
+2) Class label mapping verification
+   - The code assumes that higher model score >= 0.5 corresponds to "Healthy". Confirm this mapping matches the labels used during training. Depending on how the training generators were set up, `class_indices` could be {"downSyndrome": 0, "healthy": 1} or the reverse. To confirm programmatically when training or when loading a saved generator, inspect `training_set.class_indices`.
+
+3) Missing input directory guard
+   - The app saves the uploaded file to `input_images/input.jpg`. If `input_images` doesn't exist the save will fail. Ensure the directory exists and is included in repo or created at runtime.
+
+4) Model file availability
+   - `main.py` loads `down_syndrome_mobilenetv2.h5` at import time: model = load_model('down_syndrome_mobilenetv2.h5'). If the file is missing the app will crash at startup. Either place the file in the project root or change loading behavior to lazy-load on first request with proper error handling.
+
+5) Dependency / version issues
+   - `requirements.txt` pins `keras>=2.9.0` and `gunicorn==21.2.0`. Make sure the local TensorFlow and Keras versions are compatible (Keras standalone vs tf.keras differences). The training scripts use `tensorflow.keras` in some places and `keras` in others; prefer `tensorflow.keras` consistently to avoid version mismatches.
+
+Security, privacy, and UX recommendations
+- Do not store uploaded images permanently — delete them after inference or store them in a protected location.
+- Validate file content (check MIME type and attempt to open with PIL inside try/except) and set file size limits.
+- Add rate-limiting and authentication before making inference available publicly.
+- Add clear warnings to the UI about the purpose and limitations of the predictions.
+
+Development contract (inputs/outputs, error modes)
+- Input: multipart/form POST to /predict with field 'file' containing an image.
+- Output: HTML page (index) with a string in `prediction_text` describing the predicted label.
+- Error modes:
+  - Missing model file -> app fails at import/load time.
+  - Upload missing/invalid -> request.files['file'] will raise KeyError or PIL will raise OSError.
+  - Shape mismatch -> model.predict will raise a shape error.
+
+Suggested small fixes (low-risk)
+- Replace manual reshape with np.expand_dims and make `height, width` usage explicit.
+- Wrap the inference code in try/except and show a user-friendly message on failure.
+- Check and print (or log) model input shape and `model.input_shape` during app startup for easier debugging.
+
+Example improved inference snippet (concept only, do not modify current repo unless requested):
+  # safe loading / inference pattern
+  try:
+      image = Image.open(image_path).convert('RGB')
+      image = image.resize((224, 224))
+      image_array = np.asarray(image) / 255.0
+      image_array = np.expand_dims(image_array, axis=0)  # shape: (1, 224, 224, 3)
+      prediction = model.predict(image_array)
+  except Exception as e:
+      # log and present a helpful message
+      ...
+
+Testing & validation
+- Unit tests: none included. Suggested tests:
+  - test upload endpoint returns 200 for a sample valid image
+  - test model prediction shape and value range on a dummy input
+  - test that missing model file produces a clear, logged error
+
+Reproducible training steps (transfer_learming.py)
+- The transfer learning script expects `Dataset/train_dataset` and `Dataset/test_dataset` with subdirectories for classes and trains MobileNetV2 using imagenet weights and a frozen base. It resizes images to 224x224, compiles with Nadam, trains for 20 epochs (as provided), and saves `down_syndrome_mobilenetv2.h5`.
+- If you want to re-train or fine-tune: consider unfreezing some of the deeper MobileNetV2 layers, decrease learning rate and train for a few more epochs.
+
+FAQ / Troubleshooting tips
+- Q: "App crashes on startup with ImportError or model load error" -> A: Confirm the model file is present and that TensorFlow/Keras versions match how the model was saved. Try loading the model inside a Python REPL to see the stacktrace.
+- Q: "Prediction always returns the same label" -> A: Confirm the model weights are not random (i.e., you loaded a real trained model) and check the label mapping (class_indices) and normalization (divide by 255.0) used during training.
+
+Next recommended improvements (prioritized)
+1. Fix reshape bug and add robust error handling in `main.py`.
+2. Add server-side validation for uploaded files and delete or isolate stored inputs.
+3. Add an API JSON endpoint for programmatic use (returns probabilities and class mapping).
+4. Add a small test suite and a CI config (GitHub Actions) to run lint/tests on push.
+5. Add a short README section about ethics, dataset provenance, and licensing for the images and models.
+
+Contact
+- If you need help updating the code to fix the reshape bug, add tests, or convert the app to return JSON responses, tell me which change you'd like and I will implement and test it.
+
+End of documentation.
+
